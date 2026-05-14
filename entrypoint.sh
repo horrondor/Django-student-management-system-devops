@@ -2,58 +2,129 @@
 
 set -euo pipefail
 
-DB_HOST="${DATABASE_HOST:-localhost}"
-DB_PORT="${DATABASE_PORT:-5432}"
-MAX_RETRIES=30
-RETRY_INTERVAL=2
+# Enable shell debugging in development if needed
+# set -x
 
-# -1. wait for the database -------------
-echo "[entrypoint] waiting for database at ${DB_HOST}:${DB_PORT}..."
+# --------------------------------------------------
+# Logging helper
+# --------------------------------------------------
+log() {
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] [entrypoint] $*"
+}
+
+# --------------------------------------------------
+# Required environment variables
+# --------------------------------------------------
+: "${DATABASE_HOST:?DATABASE_HOST is required}"
+: "${DATABASE_PORT:?DATABASE_PORT is required}"
+
+DB_HOST="${DATABASE_HOST}"
+DB_PORT="${DATABASE_PORT}"
+
+MAX_RETRIES="${DB_MAX_RETRIES:-30}"
+RETRY_INTERVAL="${DB_RETRY_INTERVAL:-2}"
+
+# --------------------------------------------------
+# Graceful shutdown handling
+# --------------------------------------------------
+trap 'log "Received termination signal. Shutting down..."' SIGTERM SIGINT
+
+# --------------------------------------------------
+# Wait for database
+# --------------------------------------------------
+log "Waiting for database at ${DB_HOST}:${DB_PORT}..."
+
 retries=0
+
 until nc -z "$DB_HOST" "$DB_PORT" 2>/dev/null
 do
   ((retries++))
+
   if [[ "$retries" -ge "$MAX_RETRIES" ]]
   then
-    echo "[entrypoint] ERROR: Database not reachable after ${MAX_RETRIES} attempts. Exiting."
+    log "ERROR: Database not reachable after ${MAX_RETRIES} attempts."
     exit 1
-  fi   
-    echo "[entrypoint] Attempt ${retries}/${MAX_RETRIES} - retrying in ${RETRY_INTERVAL}s..."
-    sleep "$RETRY_INTERVAL"
-done
-echo "[entrypoint] Database is ready."
+  fi
 
-# -2. Run migrations ------------------------
+  log "Attempt ${retries}/${MAX_RETRIES} failed. Retrying in ${RETRY_INTERVAL}s..."
+  sleep "$RETRY_INTERVAL"
+done
+
+log "Database is ready."
+
+# --------------------------------------------------
+# Run Django system checks
+# --------------------------------------------------
+log "Running Django deployment checks..."
+
+python manage.py check --deploy || {
+  log "ERROR: Django deployment checks failed."
+  exit 1
+}
+
+log "Django deployment checks passed."
+
+# --------------------------------------------------
+# Run database migrations
+# --------------------------------------------------
 if [[ "${RUN_MIGRATIONS:-true}" != "false" ]]
 then
-  echo "[entrypoint] Running database migrations..."
+  log "Running database migrations..."
+
   python manage.py migrate --noinput
-  echo "[entrypoint] Migrations complete."
+
+  log "Database migrations completed."
 else
-  echo "[entrypoint] Skipping migrations (RUN_MIGRATIONS=false)."  
+  log "Skipping migrations (RUN_MIGRATIONS=false)."
 fi
 
+# --------------------------------------------------
+# Collect static files
+# --------------------------------------------------
+if [[ "${COLLECT_STATIC:-true}" != "false" ]]
+then
+  log "Collecting static files..."
 
-# -3. Optional: create superuser on first boot ----------
+  python manage.py collectstatic --noinput
+
+  log "Static files collected."
+else
+  log "Skipping collectstatic (COLLECT_STATIC=false)."
+fi
+
+# --------------------------------------------------
+# Create superuser (optional)
+# --------------------------------------------------
 if [[ "${CREATE_SUPERUSER:-false}" = "true" ]]
 then
-  echo "[entrypoint] Creating superuser if it does not exist..."
-  python manage.py shell -c "
+  log "Checking superuser existence..."
+
+  python manage.py shell <<EOF
 from django.contrib.auth import get_user_model
+
 User = get_user_model()
-username = '${DJANGO_SUPERUSER_USERNAME:-admin}'
+
+username = "${DJANGO_SUPERUSER_USERNAME:-admin}"
+email = "${DJANGO_SUPERUSER_EMAIL:-admin@gmail.com}"
+password = "${DJANGO_SUPERUSER_PASSWORD:-admin}"
+
 if not User.objects.filter(username=username).exists():
     User.objects.create_superuser(
-      username=username,
-      email='${DJANGO_SUPERUSER_EMAIL:-admin@gmail.com}',
-      password='${DJANGO_SUPERUSER_PASSWORD:-admin}', 
+        username=username,
+        email=email,
+        password=password
     )
-    print(f'Superuser \"{username}\" created.')
+    print(f"Superuser '{username}' created.")
 else:
-  print(f'Superuser \"{username}\" already exists.')  
-"         
+    print(f"Superuser '{username}' already exists.")
+EOF
+
+  log "Superuser check completed."
 fi
 
-# -4. Hand off to the main process -------------------
-echo "[entrypoint] Starting: $*"
+# --------------------------------------------------
+# Start application
+# --------------------------------------------------
+log "Starting application: $*"
+
 exec "$@"
