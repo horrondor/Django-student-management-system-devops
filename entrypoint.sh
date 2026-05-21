@@ -3,7 +3,7 @@
 set -euo pipefail
 
 # Enable shell debugging in development if needed
-# set -x
+set -x
 
 # --------------------------------------------------
 # Logging helper
@@ -15,11 +15,15 @@ log() {
 # --------------------------------------------------
 # Required environment variables
 # --------------------------------------------------
-: "${DATABASE_HOST:?DATABASE_HOST is required}"
-: "${DATABASE_PORT:?DATABASE_PORT is required}"
+# : "${DATABASE_HOST:?DATABASE_HOST is required}"
+# : "${DATABASE_PORT:?DATABASE_PORT is required}"
+: "${POSTGRES_HOST:?POSTGRES_HOST is required}"
+: "${POSTGRES_PORT:?POSTGRES_PORT is required}"
 
-DB_HOST="${DATABASE_HOST}"
-DB_PORT="${DATABASE_PORT}"
+# DB_HOST="${DATABASE_HOST}"
+# DB_PORT="${DATABASE_PORT}"
+DB_HOST="${POSTGRES_HOST}"
+DB_PORT="${POSTGRES_PORT}"
 
 MAX_RETRIES="${DB_MAX_RETRIES:-30}"
 RETRY_INTERVAL="${DB_RETRY_INTERVAL:-2}"
@@ -71,7 +75,7 @@ if [[ "${RUN_MIGRATIONS:-true}" != "false" ]]
 then
   log "Running database migrations..."
 
-  python manage.py migrate --noinput
+  python manage.py migrate --check || python manage.py migrate --noinput
 
   log "Database migrations completed."
 else
